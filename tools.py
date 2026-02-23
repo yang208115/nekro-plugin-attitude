@@ -75,13 +75,13 @@ async def update_user_attitude_tool(
         logger.info(f"开始更新用户态度数据: user_key={user_key}, attitude={attitude}, relationship={relationship}")
         
         # 执行更新操作
-        await update_user_attitude(store, user_key, attitude, relationship, other)
-        
+        await update_user_attitude(store, user_key, attitude=attitude, relationship=relationship, other=other)
+
         logger.info(f"成功更新用户态度数据: user_key={user_key}")
-        
+
     except DoesNotExist:
         logger.warning(f"用户 {user_key} 不存在，将尝试创建新记录并更新。")
-        await update_user_attitude(store, user_key, attitude, relationship, other)
+        await update_user_attitude(store, user_key, attitude=attitude, relationship=relationship, other=other)
     except Exception as e:
         _handle_attitude_update_exception(e, "用户", user_key)
 
