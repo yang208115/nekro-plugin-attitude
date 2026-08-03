@@ -123,6 +123,7 @@ function updateGroupStats(data) {
 
 // 获取所有用户态度
 let allUsers = [];
+let selectedUserRecordId = null;
 let filteredUsers = [];
 let currentUserPage = 1;
 let usersPerPage = 10;
@@ -164,116 +165,61 @@ async function getAllUsers() {
 function updateUsersTable() {
     const tableBody = document.getElementById('users-table-body');
     tableBody.innerHTML = '';
-    
-    // 计算当前页的数据
     const startIndex = (currentUserPage - 1) * usersPerPage;
     const endIndex = Math.min(startIndex + usersPerPage, filteredUsers.length);
     const currentPageData = filteredUsers.slice(startIndex, endIndex);
-    
-    // 更新显示信息
+
     document.getElementById('users-showing-start').textContent = filteredUsers.length > 0 ? startIndex + 1 : 0;
     document.getElementById('users-showing-end').textContent = endIndex;
     document.getElementById('users-total-count').textContent = filteredUsers.length;
     document.getElementById('users-current-page').textContent = currentUserPage;
     document.getElementById('users-total-pages').textContent = Math.ceil(filteredUsers.length / usersPerPage) || 1;
-    
-    // 禁用/启用分页按钮
     document.getElementById('users-prev-page').disabled = currentUserPage === 1;
     document.getElementById('users-next-page').disabled = currentUserPage >= Math.ceil(filteredUsers.length / usersPerPage);
-    
-    // 填充表格数据
+
     currentPageData.forEach(user => {
         const row = document.createElement('tr');
-        
-        // 用户ID列 - 显示完整QQ号
-        const idCell = document.createElement('td');
-        // 如果user.id是user_开头的格式，提取后面的数字部分
-        let displayId = user.user_id;
-        if (typeof user.user_id === 'string' && user.user_id.startsWith('user_')) {
-            displayId = user.user_id.substring(5); // 去掉'user_'前缀
-        }
-        idCell.textContent = displayId;
-        row.appendChild(idCell);
-        
-        const nameCell = document.createElement('td');
-        nameCell.textContent = user.username || ('用户_' + (typeof user.user_id === 'string' ? user.user_id.substring(0, 5) : user.user_id));
-        row.appendChild(nameCell);
-        
-        // 称呼列
-        const nicknameCell = document.createElement('td');
-        nicknameCell.textContent = user.nickname || user.username || '无称呼';
-        row.appendChild(nicknameCell);
-        
-        // 态度值列
-        const attitudeCell = document.createElement('td');
-        if (user.attitude === null || user.attitude === undefined) {
-            attitudeCell.textContent = '无态度';
-            attitudeCell.classList.add('text-muted');
-        } else {
-            attitudeCell.textContent = user.attitude;
-            if (parseFloat(user.attitude) > 0) {
-                attitudeCell.classList.add('text-success');
-            } else if (parseFloat(user.attitude) < 0) {
-                attitudeCell.classList.add('text-danger');
-            }
-        }
-        row.appendChild(attitudeCell);
-        
-        // 关系列
-        const relationCell = document.createElement('td');
-        if (user.relationship) {
-            relationCell.textContent = user.relationship;
-            if (user.relationship.toLowerCase() === 'friend') {
-                relationCell.classList.add('text-success');
-            } else if (user.relationship.toLowerCase() === 'enemy') {
-                relationCell.classList.add('text-danger');
-            }
-        } else {
-            relationCell.textContent = '未知';
-            relationCell.classList.add('text-muted');
-        }
-        row.appendChild(relationCell);
-        
-        // 其他信息列
-        const infoCell = document.createElement('td');
-        const infoText = document.createElement('small');
-        infoText.classList.add('text-muted');
-        if (user.other) {
-            infoText.textContent = user.other;
-        } else {
-            infoText.textContent = '最后更新: ' + new Date().toLocaleString();
-        }
-        infoCell.appendChild(infoText);
-        row.appendChild(infoCell);
-        
-        // 操作列
+        const values = [
+            user.user_id,
+            user.username || '未记录',
+            user.nickname || '未设置',
+            user.attitude || '未设置',
+            user.relationship || '未设置',
+            user.chat_key ? `${user.chat_key} / ${user.preset_name || user.preset_key}` : '旧全局记录',
+            user.other || '无'
+        ];
+        values.forEach(value => {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            row.appendChild(cell);
+        });
+
         const actionCell = document.createElement('td');
         const editBtn = document.createElement('button');
-        editBtn.classList.add('btn', 'btn-sm', 'btn-primary', 'mr-2');
+        editBtn.className = 'btn btn-sm btn-primary mr-2';
         editBtn.innerHTML = '<i class="bi bi-pencil"></i>';
+        editBtn.title = '编辑此频道和人设下的记录';
         editBtn.style.marginRight = '5px';
-        editBtn.onclick = function() {
+        editBtn.onclick = () => {
+            selectedUserRecordId = user.record_id;
             document.getElementById('user-id').value = user.user_id;
-            document.getElementById('user-attitude').value = user.attitude !== null ? user.attitude : '';
+            document.getElementById('user-attitude').value = user.attitude || '';
             document.getElementById('user-relationship').value = user.relationship || '';
             document.getElementById('user-other').value = user.other || '';
-            document.getElementById('user-username').value = user.username || ''; // 新增
-            document.getElementById('user-nickname').value = user.nickname || ''; // 新增
+            document.getElementById('user-username').value = user.username || '';
+            document.getElementById('user-nickname').value = user.nickname || '';
         };
-        
+
         const deleteBtn = document.createElement('button');
-        deleteBtn.classList.add('btn', 'btn-sm', 'btn-danger');
+        deleteBtn.className = 'btn btn-sm btn-danger';
         deleteBtn.innerHTML = '<i class="bi bi-trash"></i>';
-        deleteBtn.onclick = function() {
-            if (confirm('确定要删除此用户态度吗？')) {
-                deleteUser(user.user_id);
-            }
+        deleteBtn.title = '删除此频道和人设下的记录';
+        deleteBtn.onclick = () => {
+            if (confirm('确定删除这条频道/人设态度记录吗？')) deleteUser(user.record_id);
         };
-        
         actionCell.appendChild(editBtn);
         actionCell.appendChild(deleteBtn);
         row.appendChild(actionCell);
-        
         tableBody.appendChild(row);
     });
 }
@@ -403,8 +349,8 @@ async function updateUser() {
     const userId = document.getElementById('user-id').value;
     const attitudeValue = document.getElementById('user-attitude').value;
     
-    if (!userId) {
-        showResponse('user-update-response', '请输入QQ号', true);
+    if (!selectedUserRecordId) {
+        showResponse('user-update-response', '请先从列表中选择一条具体记录', true);
         return;
     }
     
@@ -424,7 +370,7 @@ async function updateUser() {
 
     
     try {
-        const response = await fetch(`${BASE_URL}/users/${userId}`, {
+        const response = await fetch(`${BASE_URL}/users/records/${selectedUserRecordId}`, {
             method: 'PUT',
             headers: {
                 'Content-Type': 'application/json'
@@ -457,6 +403,7 @@ async function updateUser() {
 
 // 获取所有群组态度
 let allGroups = [];
+let selectedGroupRecordId = null;
 let filteredGroups = [];
 let currentGroupPage = 1;
 let groupsPerPage = 10;
@@ -498,99 +445,56 @@ async function getAllGroups() {
 function updateGroupsTable() {
     const tableBody = document.getElementById('groups-table-body');
     tableBody.innerHTML = '';
-    
-    // 计算当前页的数据
     const startIndex = (currentGroupPage - 1) * groupsPerPage;
     const endIndex = Math.min(startIndex + groupsPerPage, filteredGroups.length);
     const currentPageData = filteredGroups.slice(startIndex, endIndex);
-    
-    // 更新显示信息
+
     document.getElementById('groups-showing-start').textContent = filteredGroups.length > 0 ? startIndex + 1 : 0;
     document.getElementById('groups-showing-end').textContent = endIndex;
     document.getElementById('groups-total-count').textContent = filteredGroups.length;
     document.getElementById('groups-current-page').textContent = currentGroupPage;
     document.getElementById('groups-total-pages').textContent = Math.ceil(filteredGroups.length / groupsPerPage) || 1;
-    
-    // 禁用/启用分页按钮
     document.getElementById('groups-prev-page').disabled = currentGroupPage === 1;
     document.getElementById('groups-next-page').disabled = currentGroupPage >= Math.ceil(filteredGroups.length / groupsPerPage);
-    
-    // 填充表格数据
+
     currentPageData.forEach(group => {
         const row = document.createElement('tr');
-        
-        // 群组ID列 - 显示纯数字群号
-        const idCell = document.createElement('td');
-        // 如果group.id是group_开头的格式，提取后面的数字部分
-        let displayId = group.group_id;
-        if (typeof group.group_id === 'string' && group.group_id.startsWith('group_')) {
-            displayId = group.group_id.substring(6); // 去掉'group_'前缀
-        }
-        idCell.textContent = displayId;
-        row.appendChild(idCell);
-        
-        // 群组名称列
-        const nameCell = document.createElement('td');
-        if (group.channel_name) {
-            nameCell.textContent = group.channel_name;
-        } else {
-            // 如果没有名称，则使用ID的一部分或其他信息作为默认名称
-            nameCell.textContent = 'group_' + (typeof group.group_id === 'string' ? group.group_id.substring(0, 5) : group.group_id);
-            nameCell.classList.add('text-muted');
-        }
-        row.appendChild(nameCell);
-        
-        // 态度值列
-        const attitudeCell = document.createElement('td');
-        if (group.attitude === null || group.attitude === undefined) {
-            attitudeCell.textContent = '无态度';
-            attitudeCell.classList.add('text-muted');
-        } else {
-            attitudeCell.textContent = group.attitude;
-            if (parseFloat(group.attitude) > 0) {
-                attitudeCell.classList.add('text-success');
-            } else if (parseFloat(group.attitude) < 0) {
-                attitudeCell.classList.add('text-danger');
-            }
-        }
-        row.appendChild(attitudeCell);
-        
-        // 其他信息列
-        const infoCell = document.createElement('td');
-        const infoText = document.createElement('small');
-        infoText.classList.add('text-muted');
-        if (group.other) {
-            infoText.textContent = group.other;
-        } else {
-            infoText.textContent = '最后更新: ' + new Date().toLocaleString();
-        }
-        infoCell.appendChild(infoText);
-        row.appendChild(infoCell);
-        
-        // 操作列
+        const values = [
+            group.group_id,
+            group.channel_name || '未记录',
+            group.chat_key ? `${group.chat_key} / ${group.preset_name || group.preset_key}` : '旧全局记录',
+            group.attitude || '未设置',
+            group.other || '无'
+        ];
+        values.forEach(value => {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            row.appendChild(cell);
+        });
+
         const actionCell = document.createElement('td');
         const editBtn = document.createElement('button');
-        editBtn.classList.add('btn', 'btn-sm', 'btn-primary', 'mr-2');
+        editBtn.className = 'btn btn-sm btn-primary mr-2';
         editBtn.innerHTML = '<i class="bi bi-pencil"></i>';
+        editBtn.title = '编辑此频道和人设下的记录';
         editBtn.style.marginRight = '5px';
-        editBtn.onclick = function() {
-            document.getElementById('group-id').value = group.group_id;
-            document.getElementById('group-attitude').value = group.attitude !== null ? group.attitude : '';
+        editBtn.onclick = () => {
+            selectedGroupRecordId = group.record_id;
+            document.getElementById('group-id').value = group.chat_key || group.group_id;
+            document.getElementById('group-attitude').value = group.attitude || '';
+            document.getElementById('group-other').value = group.other || '';
         };
-        
+
         const deleteBtn = document.createElement('button');
-        deleteBtn.classList.add('btn', 'btn-sm', 'btn-danger');
+        deleteBtn.className = 'btn btn-sm btn-danger';
         deleteBtn.innerHTML = '<i class="bi bi-trash"></i>';
-        deleteBtn.onclick = function() {
-            if (confirm('确定要删除此群组态度吗？')) {
-                deleteGroup(group.group_id);
-            }
+        deleteBtn.title = '删除此频道和人设下的记录';
+        deleteBtn.onclick = () => {
+            if (confirm('确定删除这条频道/人设态度记录吗？')) deleteGroup(group.record_id);
         };
-        
         actionCell.appendChild(editBtn);
         actionCell.appendChild(deleteBtn);
         row.appendChild(actionCell);
-        
         tableBody.appendChild(row);
     });
 }
@@ -716,8 +620,8 @@ async function updateGroup() {
     const groupId = document.getElementById('group-id').value;
     const attitudeValue = document.getElementById('group-attitude').value;
     
-    if (!groupId) {
-        showResponse('group-update-response', '请输入群号', true);
+    if (!selectedGroupRecordId) {
+        showResponse('group-update-response', '请先从列表中选择一条具体记录', true);
         return;
     }
     
@@ -730,7 +634,7 @@ async function updateGroup() {
     if (other) requestBody.other = other;
     
     try {
-        const response = await fetch(`${BASE_URL}/groups/${groupId}`, {
+        const response = await fetch(`${BASE_URL}/groups/records/${selectedGroupRecordId}`, {
             method: 'PUT',
             headers: {
                 'Content-Type': 'application/json'
@@ -761,52 +665,27 @@ async function updateGroup() {
 }
 
 // 删除用户态度
-async function deleteUser(userId) {
-    if (!userId) {
-        alert('QQ号不能为空');
-        return;
-    }
-    
+async function deleteUser(recordId) {
+    if (!recordId) return;
     try {
-        const response = await fetch(`${BASE_URL}/users/${userId}`, {
-            method: 'DELETE'
-        });
-        
+        const response = await fetch(`${BASE_URL}/users/records/${recordId}`, { method: 'DELETE' });
         const data = await response.json();
-        
-        if (response.ok && data.success) {
-            alert(`删除成功: ${data.message}`);
-            // 刷新用户列表
-            getAllUsers();
-        } else {
-            alert(`删除失败: ${data.message || (data.detail ? data.detail : '未知错误')}`);
-        }
+        if (!response.ok) throw new Error(data.detail || data.message || '删除失败');
+        selectedUserRecordId = null;
+        getAllUsers();
     } catch (error) {
         alert(`删除失败: ${error.message}`);
     }
 }
 
-// 删除群组态度
-async function deleteGroup(groupId) {
-    if (!groupId) {
-        alert('群号不能为空');
-        return;
-    }
-    
+async function deleteGroup(recordId) {
+    if (!recordId) return;
     try {
-        const response = await fetch(`${BASE_URL}/groups/${groupId}`, {
-            method: 'DELETE'
-        });
-        
+        const response = await fetch(`${BASE_URL}/groups/records/${recordId}`, { method: 'DELETE' });
         const data = await response.json();
-        
-        if (response.ok && data.success) {
-            alert(`删除成功: ${data.message}`);
-            // 刷新群组列表
-            getAllGroups();
-        } else {
-            alert(`删除失败: ${data.message || (data.detail ? data.detail : '未知错误')}`);
-        }
+        if (!response.ok) throw new Error(data.detail || data.message || '删除失败');
+        selectedGroupRecordId = null;
+        getAllGroups();
     } catch (error) {
         alert(`删除失败: ${error.message}`);
     }
