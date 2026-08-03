@@ -1,208 +1,109 @@
-"""提示注入模块
-
-提供态度管理系统的提示注入功能。
-"""
+"""Inject channel/persona-scoped attitudes into the agent prompt."""
 
 import time
-from typing import List, Optional, Set
+from typing import List, Set
 
-from .db_sync import SyncData
-from .conf import plugin, BasicConfig
-from .model import UserAttitude, GroupAttitude
-from .prompt_renderer import render_user_prompt, render_group_prompt
-
-from nekro_agent.api.schemas import AgentCtx
-from nekro_agent.api.core import logger
-from nekro_agent.api.core import config as NA_config
-from nekro_agent.models.db_chat_channel import DBChatChannel
-from nekro_agent.models.db_chat_message import DBChatMessage
 from pydantic import ValidationError
 from tortoise.exceptions import DoesNotExist, IntegrityError, OperationalError
+
+from nekro_agent.api.core import config as NA_config
+from nekro_agent.api.core import logger
+from nekro_agent.api.schemas import AgentCtx
+from nekro_agent.models.db_chat_channel import DBChatChannel
+from nekro_agent.models.db_chat_message import DBChatMessage
+
+from .conf import BasicConfig, plugin
+from .data_manager import get_group_attitude, get_user_attitude
+from .prompt_renderer import render_group_prompt, render_user_prompt
+from .scope import resolve_attitude_scope
 
 store = plugin.store
 _config: BasicConfig = plugin.get_config(BasicConfig)
 
+_CN_INSTRUCTION = """
+态度管理系统：每次回复前检查是否需要更新态度。
+- 用户态度工具：update_user_attitude(user_key, attitude="新态度", relationship="新关系", other="原因")
+- 频道态度工具：update_group_attitude(attitude="新氛围", other="原因")
+- 工具会自动写入当前聊天频道和当前人设；不要传入其他频道，也不要把当前态度用于其他频道或人设。
+- 只有出现持续友善/敌意、明确关系变化或重要事件时才更新用户态度。
+- 只有频道整体氛围、规则或性质明显变化时才更新频道态度。
+"""
+
+_EN_INSTRUCTION = """
+Attitude management: check whether an attitude update is needed before every reply.
+- User tool: update_user_attitude(user_key, attitude="new attitude", relationship="new relationship", other="reason")
+- Channel tool: update_group_attitude(attitude="new atmosphere", other="reason")
+- Scope is automatic: updates apply only to the current chat channel and current persona. Never reuse them in another channel or persona.
+- Update a user only for sustained behavior, a clear relationship change, or an important event.
+- Update the channel only when its overall atmosphere, rules, or purpose clearly changes.
+"""
+
 
 @plugin.mount_prompt_inject_method(
     name="attitude",
-    description="向 AI 注入当前会话的状态信息和可用工具提示。"
+    description="注入当前聊天频道和当前人设的态度信息。",
 )
 async def attitude(_ctx: AgentCtx) -> str:
-    """生成并返回需要注入到主提示词中的字符串。
-
-    Returns:
-        str: 需要注入的提示词文本。
-        
-    Raises:
-        RuntimeError: 当提示生成过程中发生错误时抛出
-    """   
-
+    """Build the attitude prompt for exactly one channel/persona scope."""
+    instruction = _CN_INSTRUCTION if _config.PromptLanguage == "CN" else _EN_INSTRUCTION
+    prompt_parts: List[str] = [instruction]
 
     try:
-        logger.debug("开始生成态度管理提示")
-        
-        prompt_parts: List[str] = []
+        chat_key = _ctx.chat_key
+        channel = _ctx.db_chat_channel or await DBChatChannel.get_channel(chat_key=chat_key)
+        scope = await resolve_attitude_scope(chat_key, channel)
 
-        # 根据配置选择提示词语言
-        attitude_instruction: str
-        if _config.PromptLanguage == "CN":
-            attitude_instruction = """
-🧠 态度管理系统 - 每次回复前必须执行的检查流程：
-
-【强制检查】在生成任何回复之前，你必须先评估是否需要更新态度：
-✅ 如果检测到态度变化 → 立即调用相应函数更新
-✅ 如果无需更新 → 在内心明确做出"无需更新"的决定
-⚠️  此检查是强制性的，每次回复前都必须执行
-
-【可用工具】
-• update_user_attitude(user_key, attitude="新态度", relationship="新关系", other="原因标签")
-• update_group_attitude(chat_key, attitude="新氛围", other="原因标签")
-
-【触发条件】
-👤 用户态度更新：
-  - 连续的友善行为（感谢、赞美、帮助）
-  - 重复的敌意行为（辱骂、威胁、恶意）
-  - 明显的关系变化（从陌生到熟悉、从友好到冷淡）
-  - 特殊事件（道歉、表白、求助）
-
-👥 群组态度更新：
-  - 群体氛围突然转变（从活跃到沉默、从友好到敌对）
-  - 大量刷屏或恶意行为
-  - 群组话题或性质发生变化
-  - 管理员态度或群规变化
-
-【执行顺序】
-1️⃣ 分析当前对话上下文和历史态度
-2️⃣ 判断是否满足更新条件
-3️⃣ 如满足条件，立即调用对应函数
-4️⃣ 基于更新后的态度生成回复
-
-【态度示例】
-• 用户态度：友好、警惕、中性、亲密、冷淡、敌对
-• 用户关系：朋友、陌生人、导师、学生、合作伙伴、麻烦制造者
-• 群组态度：活跃、严肃、轻松、混乱、和谐、紧张
-"""
-        else:
-            attitude_instruction = """
-🧠 Attitude Management System - Mandatory Check Before Every Reply:
-
-【MANDATORY CHECK】Before generating any response, you MUST evaluate attitude updates:
-✅ If attitude change detected → Immediately call appropriate function
-✅ If no update needed → Make explicit "no-update" decision internally
-⚠️  This check is NON-OPTIONAL and happens before EVERY response
-
-【AVAILABLE TOOLS】
-• update_user_attitude(user_key, attitude="new_attitude", relationship="new_role", other="reason_tag")
-• update_group_attitude(chat_key, attitude="new_vibe", other="reason_tag")
-
-【TRIGGER CONDITIONS】
-👤 User Attitude Updates:
-  - Consistent friendly behavior (thanks, praise, help)
-  - Repeated hostile behavior (insults, threats, malice)
-  - Clear relationship shifts (stranger→familiar, friendly→cold)
-  - Special events (apology, confession, help request)
-
-👥 Group Attitude Updates:
-  - Sudden atmosphere shifts (active→silent, friendly→hostile)
-  - Mass spam or malicious behavior
-  - Topic or group nature changes
-  - Admin attitude or rule changes
-
-【EXECUTION ORDER】
-1️⃣ Analyze current context and attitude history
-2️⃣ Determine if update conditions are met
-3️⃣ If conditions met, immediately call function
-4️⃣ Generate reply based on updated attitude
-
-【ATTITUDE EXAMPLES】
-• User attitudes: friendly, cautious, neutral, intimate, cold, hostile
-• User relationships: friend, stranger, mentor, student, partner, troublemaker
-• Group attitudes: active, serious, relaxed, chaotic, harmonious, tense
-"""
-        
-        prompt_parts.append(attitude_instruction)
-        
-        logger.debug("------------------------------")
-
-        try:
-            db_chat_channel: DBChatChannel = await DBChatChannel.get_channel(chat_key=_ctx.from_chat_key)
-            recent_chat_messages: List[DBChatMessage] = await (
-                DBChatMessage.filter(
-                    send_timestamp__gte=max(int(time.time() - NA_config.AI_CHAT_CONTEXT_EXPIRE_SECONDS), db_chat_channel.conversation_start_time.timestamp()),
-                    chat_key=_ctx.from_chat_key,
-                )
-                .order_by("-send_timestamp")
-                .limit(NA_config.AI_CHAT_CONTEXT_MAX_LENGTH)
+        history_chat_key = _ctx.from_chat_key or chat_key
+        recent_chat_messages: List[DBChatMessage] = await (
+            DBChatMessage.filter(
+                send_timestamp__gte=max(
+                    int(time.time() - NA_config.AI_CHAT_CONTEXT_EXPIRE_SECONDS),
+                    int(channel.conversation_start_time.timestamp()),
+                ),
+                chat_key=history_chat_key,
             )
-        except (OperationalError, IntegrityError) as e:
-            logger.error(f"获取聊天消息时数据库错误: chat_key={_ctx.from_chat_key}, error={e}")
-            # 数据库错误时返回基础提示
-            return attitude_instruction
-        except DoesNotExist as e:
-            logger.warning(f"聊天频道不存在: chat_key={_ctx.from_chat_key}")
-            # 频道不存在时返回基础提示
-            return attitude_instruction
-        except Exception as e:
-            logger.error(f"获取聊天数据时发生未知错误: chat_key={_ctx.from_chat_key}, error={e}")
-            return attitude_instruction
+            .order_by("-send_timestamp")
+            .limit(NA_config.AI_CHAT_CONTEXT_MAX_LENGTH)
+        )
 
-        # 提取用户ID
-        user_ids: Set[str] = set()
-        for message in recent_chat_messages:
-            if message.sender_id != "-1":
-                user_ids.add(message.sender_id)
+        user_ids: Set[str] = {
+            message.sender_id
+            for message in recent_chat_messages
+            if message.sender_id != "-1"
+        }
 
-        logger.debug(f"提取到用户ID: {user_ids}")
-
-        # 为每个用户渲染个人提示词
-        for user_key in user_ids:
+        for user_id in user_ids:
             try:
-                stored_user_json: Optional[str] = await store.get(user_key=user_key, store_key="user_info")
-                if stored_user_json:
-                    user_attitude: UserAttitude = UserAttitude.model_validate_json(stored_user_json)
+                user_attitude = await get_user_attitude(store, scope, user_id)
+                if user_attitude:
                     prompt_parts.append(render_user_prompt(user_attitude))
-                    logger.debug(f"加载用户态度数据: {user_key}")
-                else:
-                    await SyncData(plugin.store)
-                    stored_user_json: Optional[str] = await store.get(user_key=user_key, store_key="user_info")
-                    user_attitude: UserAttitude = UserAttitude.model_validate_json(stored_user_json)
-                    prompt_parts.append(render_user_prompt(user_attitude))
-                    logger.debug(f"创建新的用户态度数据: {user_key}")
-            except ValidationError as e:
-                logger.error(f"用户态度数据格式错误: user_key={user_key}, error={e}")
-                continue
-            except (OperationalError, IntegrityError) as e:
-                logger.error(f"获取用户态度数据时数据库错误: user_key={user_key}, error={e}")
-                continue
-            except Exception as e:
-                logger.error(f"获取用户态度数据时发生未知错误: user_key={user_key}, error={e}")
-                continue
+            except ValidationError as error:
+                logger.error(
+                    f"用户态度格式错误: user_id={user_id}, chat_key={chat_key}, "
+                    f"preset={scope.preset_key}, error={error}"
+                )
 
-        # 渲染群组提示词
         try:
-            stored_group_json: Optional[str] = await store.get(chat_key=_ctx.from_chat_key.split("-")[1], store_key="group_info")
-            if stored_group_json:
-                group_attitude: GroupAttitude = GroupAttitude.model_validate_json(stored_group_json)
+            group_attitude = await get_group_attitude(store, scope)
+            if group_attitude:
                 prompt_parts.append(render_group_prompt(group_attitude))
-                logger.debug(f"加载群组态度数据: {_ctx.from_chat_key}")
-            else:
-                logger.debug(f"群组态度数据 {_ctx.from_chat_key} 不存在，跳过加载。")
-        except ValidationError as e:
-            logger.error(f"群组态度数据格式错误: chat_key={_ctx.from_chat_key}, error={e}")
-        except (OperationalError, IntegrityError) as e:
-            logger.error(f"获取群组态度数据时数据库错误: chat_key={_ctx.from_chat_key}, error={e}")
-        except Exception as e:
-            logger.error(f"获取群组态度数据时发生未知错误: chat_key={_ctx.from_chat_key}, error={e}")
+        except ValidationError as error:
+            logger.error(
+                f"频道态度格式错误: chat_key={chat_key}, "
+                f"preset={scope.preset_key}, error={error}"
+            )
 
-        # 最终注入的提示词
-        injected_prompt: str = "\n".join(prompt_parts)
-        logger.debug(f"为会话 {_ctx.from_chat_key} 注入提示: \n{injected_prompt}")
-
-        logger.debug("------------------------------")
-       
-        return injected_prompt
-        
-    except Exception as e:
-        logger.error(f"态度管理提示注入发生未知错误: error={e}", exc_info=True)
-        # 对于提示注入失败，我们返回空字符串而不是抛出异常，以免影响正常对话
-        return ""
+        logger.debug(
+            f"已加载作用域态度: chat_key={chat_key}, preset={scope.preset_key}, "
+            f"users={len(user_ids)}"
+        )
+        return "\n".join(prompt_parts)
+    except (OperationalError, IntegrityError) as error:
+        logger.error(f"读取态度数据时数据库错误: chat_key={_ctx.chat_key}, error={error}")
+        return instruction
+    except DoesNotExist:
+        logger.warning(f"态度注入时聊天频道不存在: chat_key={_ctx.chat_key}")
+        return instruction
+    except Exception as error:
+        logger.error(f"态度提示注入失败: chat_key={_ctx.chat_key}, error={error}", exc_info=True)
+        return instruction
